@@ -1,50 +1,50 @@
-# Windhawk submission
+# Windhawk catalog submission
 
-Submitted: [PR #8313](https://github.com/ramensoftware/windhawk-mods/pull/8313).
-Status at submission: open, awaiting checks and maintainer review. Submission
-does not mean acceptance into the catalog.
+[PR #8313](https://github.com/ramensoftware/windhawk-mods/pull/8313) is a draft
+pending the original author's response about consolidation. The code update is
+commit `9a3586f29238c3e100191836f4f249f4cc06fd40` and changes exactly one catalog
+file: `mods/app-theme-toggler-tray.wh.cpp`.
 
-Target: `ramensoftware/windhawk-mods`, base branch `main`.
-Proposed title: **Add App Theme Toggler Tray: switch apps while preserving Windows mode**.
-Submit exactly one added file: `mods/app-theme-toggler-tray.wh.cpp`.
-The PR author must be `0xcs`, matching the source's `@github` metadata.
-Catalog acceptance is subject to maintainer review.
+[Author outreach](https://github.com/ramensoftware/windhawk-mods/pull/8313#issuecomment-7424975559)
+offers an Apps only / Apps and Windows option while retaining upstream's current
+default. Acceptance of a separate entry and the persistent-setting exception
+remains the maintainer's decision.
 
-## Submitted pull request body
+[Another AI review was requested](https://github.com/ramensoftware/windhawk-mods/pull/8313#issuecomment-7425006885).
+No human-review handoff has been requested.
 
-App Theme Toggler Tray changes only **Choose your default app mode**. For example,
-Windows Dark + apps Light becomes Windows Dark + apps Dark after one click.
-It never writes `SystemUsesLightTheme`, including scheduled and error paths.
+## Current PR description
 
-The reviewed upstream Theme Toggler Tray 1.2.2 switches both settings. This new
-mod ID offers a distinct app-only behavior for users who want to preserve their
-taskbar appearance. The sun/moon shows current app mode, external changes are
-observed without polling, and optional scheduling is off by default. It uses a
-stable notification-icon GUID and recovers its icon after `TaskbarCreated`.
-The larger sun/moon shapes and thick rays improve visibility at tray sizes;
-foreground color follows the separately selected Windows mode for contrast.
+App Theme Toggler Tray changes only **Choose your default app mode**. For example, Windows Dark + apps Light becomes Windows Dark + apps Dark after one click. It never writes `SystemUsesLightTheme`.
 
-Runs only in a dedicated Windhawk tool process; no game/Explorer injection by
-this mod, no elevation request, and no Explorer restart. The original upstream
-author credit and MIT notice are retained. The Windhawk 1.7.3 tool bootstrap still
-uses the upstream private `CreateProcessInternalW` entry point; the registry
-preference and `ImmersiveColorSet` are compatibility conventions, not a public
-Windows-wide theme-setter contract.
+The sun/moon shows current app mode. External changes synchronize through Windows events and a registry watch limited to the `Themes` subtree. **Scheduling has been removed entirely**: only explicit click/keyboard or Light/Dark menu actions change app mode.
 
-Validation: compiled x86 and x64 against Windhawk 1.7.3 with warnings as errors;
-1,245 isolated assertions passed per architecture. Tests cover mixed modes,
-Windows-mode preservation, app-write/readback failures, icon shape/tooltip,
-stable icon identity, scheduling, lifecycle failures, and notification timeouts.
-An installed-host click was verified by registry readback and user observation.
-The user also confirmed the 0.2.1 icon beside the clock after enabling its Windows
-tray visibility setting, and found the larger 0.2.2 icons much clearer after the
-installed update. The promotion preference survived that mod reload.
-Offline upstream source/style/settings checks passed;
-the GitHub workflow remains authoritative for full submission validation.
-The tester reports no multi-monitor issues on their setup; the full display/DPI
-matrix has not been executed. This does **not** claim to fix upstream issue #5893.
+### Overlap and proposed consolidation
 
-Source, tests, and investigation: https://github.com/0xcs/app-theme-toggler-tray
+Theme Toggler Tray already covers the same tray-toggle concept. Rather than treating the app-only difference as sufficient justification for a separate catalog entry, I have [offered an Apps only / Apps and Windows option to @Husam-Abdulraheem](https://github.com/ramensoftware/windhawk-mods/pull/8313#issuecomment-7424975559), retaining the existing both-modes behavior by default. That response is pending. This PR remains a candidate implementation while we discuss consolidation; separate catalog acceptance is for the maintainer to decide.
+
+### Persistent setting: requested exception
+
+The mod writes only `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` (REG_DWORD 0/1), after an explicit user action. The checked writer validates and reads back the preference. **The selected mode persists after disable/uninstall**, now stated in the catalog README.
+
+Changing this global user preference is the tool's purpose. Hooking reads in every application would require broad injection, including processes this tool must not touch, and would not change the Windows preference itself. The mod instead runs in a dedicated Windhawk tool process, with no game/Explorer injection, elevation request or Explorer restart. Approval of this persistence exception is requested.
+
+### Review fixes and validation
+
+- Correct straight-alpha icon input; native blending tests verify partially transparent edges at six sizes.
+- Stable GUID first, HWND/uID fallback on registration rejection; preserve the chosen identity for update, balloon, focus, version and delete operations.
+- Narrow registry watch; ordinary unrelated writes do not wake it.
+- Unmodified stable-compatible tool launcher; production test scaffolding removed.
+- Short user-facing README, real stock-taskbar screenshot, original author/MIT notice retained, and Windhawk's built-in logging switch.
+- Scheduling and its settings/timer/reconciliation code removed.
+
+Windhawk 1.7.3: x86 and x64 builds with warnings as errors, **1,460 isolated assertions passed per architecture**. Windhawk 2.0.0-beta.1: x64 build and the same suite passed; the official installed CLI also compiled both architectures with `--strict`. Local upstream submission checks passed with zero errors/manual-review items.
+
+The installed 0.3.0 user check passed Light → Dark → Light, one switch per click, with readable tray/taskbars across the user's monitors and Windows mode unchanged. The screenshot was captured with the other eight Windhawk mods disabled, then all eight were restored with identical settings. Physical mixed-DPI/hot-plug/logoff testing, actual shell restart/path-move tests and physical ARM64 testing remain outstanding; shell failures and recovery are fault-injected in the harness. **No claim is made that #5893 is fixed.**
+
+[Source, tests, installation instructions and detailed validation](https://github.com/0xcs/app-theme-toggler-tray).
+
+Generated by AI. Model: GPT-6 (Codex).
 
 <!-- ⚠️ Please keep the template below intact and fill in the relevant sections. Any additional content can be placed above the template. -->
 

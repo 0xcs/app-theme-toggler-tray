@@ -22,6 +22,9 @@ Windhawk's own logging switch.
   launcher exactly, ignoring trailing newlines only.
 - Catalog source contains no schedule settings/timer, custom logging setting,
   `RegistryIo` injection struct or `THEME_TRAY_TEST` preprocessor guards.
+- Upstream offline submission checks, including the published screenshot,
+  passed with zero errors and zero manual-review items. The PR's compile jobs
+  for Windhawk 1.6.1, 1.7.3 and 2.0.0-beta.1 passed on commit `9a3586f`.
 
 | Area | Evidence |
 |---|---|
