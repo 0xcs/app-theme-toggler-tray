@@ -2,7 +2,7 @@
 
 Status as reviewed on **2026-12-03: not reproduced here; no confirmed fix**.
 
-**Current scope, version 0.2.1:** at the user's request the mod now toggles only
+**Current scope, version 0.3.0:** at the user's request the mod now toggles only
 the default app mode. It never writes `SystemUsesLightTheme`. The upstream
 investigation below concerns switching Windows/taskbar mode; preserving that
 mode is a change of scope, not evidence that #5893 is fixed.
@@ -100,14 +100,14 @@ value, from moving a window, or from restarting Explorer.
 | Area | Choice and reason |
 |---|---|
 | Process scope | `@include windhawk.exe`, using Windhawk's default x86 and x86-64 architectures. The catalog requires tool mods to omit explicit architecture tags. Windhawk 1.7.3 uses an x86 host even on Windows 11 x64; the earlier x64-only restriction prevented loading. Session-0/service contexts are excluded. Existing host privileges are supported without an elevation request. Version 0.1.2 corrects both host architecture and elevated-token compatibility. |
-| Bootstrap | Adapted official 1.7.3 snippet; added fail-closed session-query and entry-point-hook checks. It still uses private `CreateProcessInternalW` and a hook in its own dedicated Windhawk process. This is a compatibility exception, not a documented Windows API. Replacing the launcher requires separate host-integration tests. |
+| Bootstrap | Unmodified official stable-compatible tool-mod launcher; custom bootstrap checks removed in 0.3.0 per submission policy. It still uses private `CreateProcessInternalW` and a hook in its own dedicated Windhawk process. This is a compatibility exception, not a documented Windows API. Replacing the launcher requires separate host-integration tests. |
 | Theme backend | Documented registry functions operate on conventional personalization values. The values and `ImmersiveColorSet` payload are not a documented public setter contract for Windows-wide light/dark mode. No stable public global setter was identified in the reviewed documentation. Per-app dark-mode APIs cannot set all taskbars. |
-| Checked writes | Version 0.2.0 writes only `AppsUseLightTheme`, validates its type/size/value, checks the result, and reads it back. Manual and scheduled paths share this app-only writer. Windows mode is optional read-only context. The earlier two-value writer and rollback have been removed. |
+| Checked writes | Version 0.2.0 writes only `AppsUseLightTheme`, validates its type/size/value, checks the result, and reads it back. Only click and explicit Light/Dark menu actions call this writer. Windows mode is optional read-only context. The earlier two-value writer and rollback have been removed. |
 | Notification | A worker enumerates top-level windows and sends the same setting notification with per-window timeout and total delivery budget. Enumeration is for bounded delivery and diagnostics, not a claimed taskbar fix. No synthesized `WM_THEMECHANGED`, private theme ordinal, arbitrary sleeps, forced redraw, or automatic duplicate notification. |
-| Synchronization | One persistent window thread waits for registry events and its message queue. Re-arm the one-shot watch before reading. Watch `CurrentVersion` recursively so replacing `Themes`/`Personalize` is visible. App mode determines sun/moon shape; read-only Windows mode determines icon contrast. Never broadcast just because the watch fired. |
+| Synchronization | One persistent window thread waits for registry events and its message queue. Re-arm the one-shot watch before reading. Watch only `Themes` recursively so replacing `Personalize` is visible without waking on unrelated `CurrentVersion` writes. App mode determines sun/moon shape; read-only Windows mode determines icon contrast. Never broadcast just because the watch fired. |
 | Recovery | `TaskbarCreated` causes icon re-add and callback version setup; finite add retries handle shell startup races. Display/DPI events regenerate the bitmap. Elevated hosts allow the two pointer-free tray messages on the owner window with documented `ChangeWindowMessageFilterEx`, so Explorer can deliver callbacks across integrity levels. |
-| Lifetime | Ready/failure handshake, synchronized callback access to event handles, stop event, cancel an open context menu, join both workers, then release window/icons/class/registry/event handles. No detach-and-unload timeout. |
-| Scheduling | Disabled by default; one-shot absolute timer. Validated local times, DST gap/fold handling, resume/clock/time-zone reconciliation; no periodic scan, network, location API, or scheduled task. |
+| Lifetime | Ready/failure handshake, serialized Windhawk lifecycle callbacks, stop event, cancel an open context menu, join both workers, then release window/icons/class/registry/event handles. No detach-and-unload timeout. |
+| Scheduling | Removed in 0.3.0; no automatic app-mode writes on startup, settings changes, resume, or clock changes. |
 
 The bootstrap architecture is described in
 [Windhawk's official tool-mod guide](https://github.com/ramensoftware/windhawk/wiki/Mods-as-tools:-Running-mods-in-a-dedicated-process).
@@ -121,10 +121,6 @@ one registration per pending notification, on a persistent thread, closed before
 its event. Tray callback versioning follows
 [Shell_NotifyIconW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw)
 and [NOTIFYICONDATAW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw).
-Scheduling uses documented
-[UTC/local conversion](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-tzspecificlocaltimetosystemtimeex)
-and [one-shot waitable timers](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setwaitabletimer).
-
 ## Conclusion supported by current evidence
 
 The fork addresses observable mod-level reliability defects and provides better

@@ -9,6 +9,8 @@
 #include <cwchar>
 #include <cstdarg>
 #include <vector>
+#include <cstring>
+#include <algorithm>
 
 static std::atomic<int> shellAdds{0}, shellVersions{0}, shellDeletes{0};
 static std::atomic<bool> shellAvailable{true};
@@ -22,6 +24,14 @@ static wchar_t lastTrayTooltip[128]{};
 static std::atomic<int> trayIdentityErrors{0};
 static GUID observedTrayGuid{};
 static constexpr GUID emptyTrayGuid{};
+static std::atomic<bool> rejectGuid{false}, registeredIcon{false};
+static std::atomic<int> guidAttempts{0}, fallbackAttempts{0};
+static bool registeredGuid = true;
+static HWND registeredWindow = nullptr;
+static UINT registeredId = 0;
+static std::atomic<bool> failVersion{false}, failModifyOnce{false};
+static bool fakePersonalization = false;
+static const HKEY fakeKey = reinterpret_cast<HKEY>(1);
 
 void TestLog(PCWSTR format, ...) {
     wchar_t buffer[1024];
@@ -31,29 +41,47 @@ void TestLog(PCWSTR format, ...) {
     va_end(args);
     std::printf("  log: %ls\n", buffer);
 }
-int TestIntSetting(PCWSTR) { return 0; } // Scheduling is disabled for lifecycle tests.
-PCWSTR TestStringSetting(PCWSTR name) {
-    return wcscmp(name, L"light_at") == 0 ? L"07:00" : L"19:00";
-}
-void TestFreeString(PCWSTR) {}
 BOOL WINAPI TestNotifyIcon(DWORD operation, PNOTIFYICONDATAW data) {
     if (!data || data->cbSize != sizeof(*data)) return FALSE;
-    if (!(data->uFlags & NIF_GUID) || IsEqualGUID(data->guidItem, emptyTrayGuid) ||
-        (!IsEqualGUID(observedTrayGuid, emptyTrayGuid) &&
-         !IsEqualGUID(data->guidItem, observedTrayGuid))) {
-        ++trayIdentityErrors;
-        return FALSE;
+    bool guid = (data->uFlags & NIF_GUID) != 0;
+    if (guid) {
+        ++guidAttempts;
+        if (IsEqualGUID(data->guidItem, emptyTrayGuid) ||
+            (!IsEqualGUID(observedTrayGuid, emptyTrayGuid) &&
+             !IsEqualGUID(data->guidItem, observedTrayGuid))) {
+            ++trayIdentityErrors;
+            return FALSE;
+        }
+        observedTrayGuid = data->guidItem;
+        if (rejectGuid.load()) return FALSE;
+    } else {
+        ++fallbackAttempts;
+        if (!data->hWnd || data->uID != 1) { ++trayIdentityErrors; return FALSE; }
     }
-    observedTrayGuid = data->guidItem;
     if (!shellAvailable.load()) return FALSE;
-    if (operation == NIM_ADD || operation == NIM_MODIFY)
+    if (operation == NIM_ADD) {
+        if (registeredIcon.load()) return FALSE;
+        registeredGuid = guid;
+        registeredWindow = data->hWnd;
+        registeredId = data->uID;
+        registeredIcon = true;
+        ++shellAdds;
+    } else {
+        if (!registeredIcon.load()) return FALSE;
+        if (guid != registeredGuid || data->hWnd != registeredWindow ||
+            data->uID != registeredId) {
+            ++trayIdentityErrors;
+            return FALSE;
+        }
+    }
+    if (operation == NIM_MODIFY && failModifyOnce.exchange(false)) return FALSE;
+    if (data->uFlags & NIF_TIP)
         wcscpy_s(lastTrayTooltip, data->szTip);
-    if (operation == NIM_ADD) ++shellAdds;
     if (operation == NIM_SETVERSION) {
-        if (data->uVersion != NOTIFYICON_VERSION_4) return FALSE;
+        if (data->uVersion != NOTIFYICON_VERSION_4 || failVersion.load()) return FALSE;
         ++shellVersions;
     }
-    if (operation == NIM_DELETE) ++shellDeletes;
+    if (operation == NIM_DELETE) { registeredIcon = false; ++shellDeletes; }
     return TRUE;
 }
 HANDLE WINAPI TestCreateEvent(LPSECURITY_ATTRIBUTES sa, BOOL manual, BOOL initial, LPCWSTR name) {
@@ -76,16 +104,27 @@ BOOL WINAPI TestMessageFilter(HWND window, UINT message, DWORD action, PCHANGEFI
     return ChangeWindowMessageFilterEx(window, message, action, filter);
 }
 
-#define THEME_TRAY_TEST
+LSTATUS WINAPI TestQueryValue(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+LSTATUS WINAPI TestSetValue(HKEY, LPCWSTR, DWORD, DWORD, const BYTE*, DWORD);
+LSTATUS WINAPI TestOpenKey(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY);
+LSTATUS WINAPI TestCloseKey(HKEY);
+BOOL WINAPI TestEnumerate(WNDENUMPROC, LPARAM) { return TRUE; } // Never broadcast to desktop apps.
 #define Wh_Log TestLog
-#define Wh_GetIntSetting TestIntSetting
-#define Wh_GetStringSetting TestStringSetting
-#define Wh_FreeStringSetting TestFreeString
+#define RegQueryValueExW TestQueryValue
+#define RegSetValueExW TestSetValue
+#define RegOpenKeyExW TestOpenKey
+#define RegCloseKey TestCloseKey
+#define EnumWindows TestEnumerate
 #define Shell_NotifyIconW TestNotifyIcon
 #define CreateEventW TestCreateEvent
 #define GetTokenInformation TestTokenInformation
 #define ChangeWindowMessageFilterEx TestMessageFilter
-#include "../mods/app-theme-toggler-tray.wh.cpp"
+#include "../build/theme-tray-under-test.hpp"
+#undef RegQueryValueExW
+#undef RegSetValueExW
+#undef RegOpenKeyExW
+#undef RegCloseKey
+#undef EnumWindows
 #undef Shell_NotifyIconW
 #undef CreateEventW
 #undef GetTokenInformation
@@ -135,14 +174,36 @@ LSTATUS WINAPI SetFake(HKEY, LPCWSTR name, DWORD, DWORD type, const BYTE* value,
     return ERROR_SUCCESS;
 }
 
+// Only the unit writer's nullptr key is writable. Native lifecycle code can
+// query the real preference but cannot write it through this harness.
+LSTATUS WINAPI TestQueryValue(HKEY key, LPCWSTR name, LPDWORD reserved,
+                              LPDWORD type, LPBYTE data, LPDWORD size) {
+    return key && key != fakeKey ? RegQueryValueExW(key, name, reserved, type, data, size)
+                                : QueryFake(key, name, reserved, type, data, size);
+}
+LSTATUS WINAPI TestSetValue(HKEY key, LPCWSTR name, DWORD reserved, DWORD type,
+                            const BYTE* data, DWORD size) {
+    CHECK(key == nullptr || key == fakeKey);
+    if (key && key != fakeKey) return ERROR_ACCESS_DENIED;
+    return SetFake(key, name, reserved, type, data, size);
+}
+
+LSTATUS WINAPI TestOpenKey(HKEY key, LPCWSTR path, DWORD options, REGSAM access, PHKEY result) {
+    if (fakePersonalization && key == HKEY_CURRENT_USER && wcscmp(path, kPersonalize) == 0) {
+        *result = fakeKey;
+        return ERROR_SUCCESS;
+    }
+    return RegOpenKeyExW(key, path, options, access, result);
+}
+LSTATUS WINAPI TestCloseKey(HKEY key) { return key == fakeKey ? ERROR_SUCCESS : RegCloseKey(key); }
+
 void TestWrites() {
-    RegistryIo io{QueryFake, SetFake};
-    // Mixed modes must toggle from APPS, and every explicit/menu/schedule request
+    // Mixed modes must toggle from APPS, and every explicit/menu request
     // must preserve Windows mode. Catch attempted writes, not just final values.
     for (DWORD system : {0u, 1u}) for (DWORD apps : {0u, 1u}) {
         for (int requested : {-1, 0, 1}) {
             fake = {}; fake.values[0] = apps; fake.values[1] = system;
-            auto r = WriteAppMode(io, nullptr, requested);
+            auto r = WriteAppMode(nullptr, requested);
             DWORD target = requested == -1 ? 1 - apps : static_cast<DWORD>(requested);
             CHECK(r.error == ERROR_SUCCESS && r.target == target);
             CHECK(r.touched == (apps != target));
@@ -153,58 +214,58 @@ void TestWrites() {
     }
     for (int requested : {-2, 2}) {
         fake = {};
-        CHECK(WriteAppMode(io, nullptr, requested).error == ERROR_INVALID_PARAMETER);
+        CHECK(WriteAppMode(nullptr, requested).error == ERROR_INVALID_PARAMETER);
         CHECK(fake.writes == 0);
     }
     fake = {}; fake.errors[0] = ERROR_FILE_NOT_FOUND;
-    CHECK(WriteAppMode(io, nullptr, 0).error == ERROR_FILE_NOT_FOUND);
+    CHECK(WriteAppMode(nullptr, 0).error == ERROR_FILE_NOT_FOUND);
     CHECK(fake.writes == 0);
     fake = {}; fake.types[0] = REG_SZ;
-    CHECK(WriteAppMode(io, nullptr, 0).error == ERROR_INVALID_DATA);
+    CHECK(WriteAppMode(nullptr, 0).error == ERROR_INVALID_DATA);
     CHECK(fake.writes == 0);
     fake = {}; fake.sizes[0] = 2;
-    CHECK(WriteAppMode(io, nullptr, 0).error == ERROR_INVALID_DATA);
+    CHECK(WriteAppMode(nullptr, 0).error == ERROR_INVALID_DATA);
     fake = {}; fake.values[0] = 2;
-    CHECK(WriteAppMode(io, nullptr, 0).error == ERROR_INVALID_DATA);
+    CHECK(WriteAppMode(nullptr, 0).error == ERROR_INVALID_DATA);
     fake = {}; fake.sizes[0] = 8;
-    CHECK(WriteAppMode(io, nullptr, 0).error == ERROR_MORE_DATA);
+    CHECK(WriteAppMode(nullptr, 0).error == ERROR_MORE_DATA);
     CHECK(fake.writes == 0);
 
     // Windows-mode availability/type must not block app-only switching.
     for (LSTATUS error : {ERROR_FILE_NOT_FOUND, ERROR_ACCESS_DENIED}) {
         fake = {}; fake.errors[1] = error;
-        CHECK(WriteAppMode(io, nullptr, -1).error == ERROR_SUCCESS);
+        CHECK(WriteAppMode(nullptr, -1).error == ERROR_SUCCESS);
         CHECK(fake.values[0] == 0 && fake.values[1] == 1 && fake.systemQueries == 0);
     }
     fake = {}; fake.types[1] = REG_SZ; fake.values[1] = 7;
-    CHECK(WriteAppMode(io, nullptr, -1).error == ERROR_SUCCESS);
+    CHECK(WriteAppMode(nullptr, -1).error == ERROR_SUCCESS);
     CHECK(fake.values[1] == 7 && fake.systemWrites == 0);
 
     fake = {}; fake.failWrites = 1u << 1;
-    auto r = WriteAppMode(io, nullptr, 0);
+    auto r = WriteAppMode(nullptr, 0);
     CHECK(r.error == ERROR_ACCESS_DENIED && !r.touched && fake.writes == 1);
     CHECK(fake.values[0] == 1 && fake.values[1] == 1);
     fake = {}; fake.failQuery = 2;
-    r = WriteAppMode(io, nullptr, 0);
+    r = WriteAppMode(nullptr, 0);
     CHECK(r.error == ERROR_ACCESS_DENIED && r.touched && fake.writes == 1);
     CHECK(fake.values[0] == 0 && fake.values[1] == 1);
     fake = {}; fake.mutateAtQuery = 2; fake.mutateIndex = 0; fake.mutation = 1;
-    r = WriteAppMode(io, nullptr, 0); // readback detects competing app writer
+    r = WriteAppMode(nullptr, 0); // readback detects competing app writer
     CHECK(r.error == ERROR_RETRY && r.touched);
     CHECK(fake.values[0] == 1 && fake.values[1] == 1 && fake.writes == 1);
     fake = {}; fake.mutateAtQuery = 2; fake.mutateIndex = 1; fake.mutation = 0;
-    r = WriteAppMode(io, nullptr, 0); // external Windows change is never restored
+    r = WriteAppMode(nullptr, 0); // external Windows change is never restored
     CHECK(r.error == ERROR_SUCCESS && fake.values[1] == 0 && fake.systemWrites == 0);
 
     Theme theme;
     fake = {}; fake.errors[1] = ERROR_FILE_NOT_FOUND;
-    CHECK(ReadTheme(io, nullptr, theme) == ERROR_SUCCESS && !theme.systemKnown);
+    CHECK(ReadTheme(nullptr, theme) == ERROR_SUCCESS && !theme.systemKnown);
     CHECK(theme.apps == 1);
     fake = {}; fake.values[1] = 0;
-    CHECK(ReadTheme(io, nullptr, theme) == ERROR_SUCCESS && theme.systemKnown);
+    CHECK(ReadTheme(nullptr, theme) == ERROR_SUCCESS && theme.systemKnown);
     CHECK(theme.apps == 1 && theme.system == 0);
     fake.errors[0] = ERROR_FILE_NOT_FOUND;
-    CHECK(ReadTheme(io, nullptr, theme) == ERROR_FILE_NOT_FOUND);
+    CHECK(ReadTheme(nullptr, theme) == ERROR_FILE_NOT_FOUND);
     std::puts("Checked app-only writes in all mixed modes, Windows-mode preservation, failures, and competing edits.");
 }
 
@@ -239,61 +300,10 @@ void TestTrayAppMode() {
         CHECK(apps ? alpha == 255 : alpha == 0);
         DeleteDC(dc);
         DeleteObject(iconInfo.hbmColor); DeleteObject(iconInfo.hbmMask);
+        CHECK(TestNotifyIcon(NIM_DELETE, &s.nid));
         DestroyIcon(s.icon);
     }
     std::puts("Checked actual tray icon shape and tooltip follow app mode across all Windows/app combinations.");
-}
-
-SYSTEMTIME Date(int year, int month, int day, int hour, int minute) {
-    SYSTEMTIME st{};
-    st.wYear = static_cast<WORD>(year); st.wMonth = static_cast<WORD>(month);
-    st.wDay = static_cast<WORD>(day); st.wHour = static_cast<WORD>(hour);
-    st.wMinute = static_cast<WORD>(minute);
-    return st;
-}
-ULONGLONG DateTicks(int year, int month, int day, int hour, int minute) {
-    SYSTEMTIME st = Date(year, month, day, hour, minute);
-    FILETIME ft{};
-    CHECK(SystemTimeToFileTime(&st, &ft));
-    return Ticks(ft);
-}
-
-void TestSchedule() {
-    int minute = -1;
-    CHECK(ParseTime(L"00:00", minute) && minute == 0);
-    CHECK(ParseTime(L"23:59", minute) && minute == 1439);
-    for (PCWSTR bad : {L"7:00", L"24:00", L"12:60", L"01:00 ", L"-1:00", L"ab:cd", L""})
-        CHECK(!ParseTime(bad, minute));
-    CHECK(!ParseTime(nullptr, minute));
-    DYNAMIC_TIME_ZONE_INFORMATION zone{}; // fixed UTC
-    wcscpy_s(zone.TimeZoneKeyName, L"UTC");
-    DWORD mode = 99;
-    ULONGLONG next = 0;
-    CHECK(ScheduleAt(zone, Date(2026, 12, 3, 6, 59), 420, 1140, mode, next));
-    CHECK(mode == 0 && next == DateTicks(2026, 12, 3, 7, 0));
-    CHECK(ScheduleAt(zone, Date(2026, 12, 3, 7, 0), 420, 1140, mode, next));
-    CHECK(mode == 1 && next == DateTicks(2026, 12, 3, 19, 0));
-    CHECK(ScheduleAt(zone, Date(2026, 12, 3, 19, 0), 420, 1140, mode, next));
-    CHECK(mode == 0 && next == DateTicks(2026, 12, 4, 7, 0));
-    CHECK(ScheduleAt(zone, Date(2028, 2, 28, 23, 0), 1140, 420, mode, next));
-    CHECK(mode == 1 && next == DateTicks(2028, 2, 29, 7, 0));
-    CHECK(ScheduleAt(zone, Date(2026, 12, 31, 23, 59), 0, 720, mode, next));
-    CHECK(mode == 0 && next == DateTicks(2027, 1, 1, 0, 0));
-    CHECK(!ScheduleAt(zone, Date(2026, 12, 3, 7, 0), 420, 420, mode, next));
-
-    zone.Bias = 480; zone.DaylightBias = -60;
-    wcscpy_s(zone.TimeZoneKeyName, L"Pacific Standard Time");
-    zone.DaylightDate.wMonth = 3; zone.DaylightDate.wDay = 2; zone.DaylightDate.wHour = 2;
-    zone.StandardDate.wMonth = 11; zone.StandardDate.wDay = 1; zone.StandardDate.wHour = 2;
-    CHECK(ScheduleAt(zone, Date(2026, 3, 8, 9, 59), 150, 1140, mode, next));
-    CHECK(mode == 0 && next == DateTicks(2026, 3, 8, 10, 0)); // skipped 02:30 -> 03:00
-    CHECK(ScheduleAt(zone, Date(2026, 3, 8, 10, 0), 150, 1140, mode, next));
-    CHECK(mode == 1 && next == DateTicks(2026, 3, 9, 2, 0));
-    CHECK(ScheduleAt(zone, Date(2026, 11, 1, 8, 29), 90, 1140, mode, next));
-    CHECK(mode == 0 && next == DateTicks(2026, 11, 1, 8, 30));
-    CHECK(ScheduleAt(zone, Date(2026, 11, 1, 9, 15), 90, 1140, mode, next));
-    CHECK(mode == 1 && next == DateTicks(2026, 11, 2, 3, 0)); // don't revert during fold
-    std::puts("Checked local schedules, overnight intervals, leap/year rollover, and DST gap/fold.");
 }
 
 void TestIcons() {
@@ -341,12 +351,12 @@ void TestLifecycle() {
     elevatedTestToken = false; // exercise worker lifecycle without elevating anything
     DWORD before = 0, after = 0;
     GetProcessHandleCount(GetCurrentProcess(), &before);
-    for (int fail = 1; fail <= 5; ++fail) {
+    for (int fail = 1; fail <= 4; ++fail) {
         eventNumber = 0; failEvent = fail;
         CHECK(!WhTool_ModInit());
         WhTool_ModSettingsChanged(); // also safe after failed init
         WhTool_ModUninit();
-        CHECK(!g_thread && !g_stop && !g_ready && !g_settings && !g_ownerWindow.load());
+        CHECK(!g_thread && !g_stop && !g_ready && !g_ownerWindow.load());
     }
     failEvent = 0;
     for (int i = 0; i < 5; ++i) {
@@ -360,6 +370,7 @@ void TestLifecycle() {
         CHECK(owner != nullptr && !IsWindowVisible(owner));
         CHECK(GetAncestor(owner, GA_ROOT) == owner);
         // Simulates the documented shell broadcast; Explorer is never restarted.
+        registeredIcon = false;
         CHECK(PostMessageW(owner, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0));
         CHECK(WaitCount(shellAdds, add + 2));
         CHECK(WaitCount(shellVersions, version + 2));
@@ -385,6 +396,162 @@ void TestLifecycle() {
     GetProcessHandleCount(GetCurrentProcess(), &after);
     CHECK(after <= before);
     std::puts("Checked initialization failure cleanup, settings/unload, simulated TaskbarCreated, retries, and handle cleanup (Shell mocked).");
+}
+
+void TestTrayFallback() {
+    rejectGuid = true;
+    int added = shellAdds.load();
+    CHECK(WhTool_ModInit());
+    CHECK(WaitCount(shellAdds, added + 1));
+    HWND owner = g_ownerWindow.load();
+    CHECK(owner && registeredIcon.load() && !registeredGuid);
+    auto* state = reinterpret_cast<State*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
+    CHECK(state && !state->useGuid && !(state->nid.uFlags & NIF_GUID));
+    if (state) {
+        // Invoke synchronous operations on the owning UI thread through messages.
+        int guidBefore = guidAttempts.load();
+        SendMessageW(owner, WM_DISPLAYCHANGE, 0, 0);
+        CHECK(guidAttempts.load() == guidBefore);
+        // ShowError uses a shortened flag set; it must retain fallback identity.
+        ShowError(*state, L"Injected error: no real shell balloon is displayed");
+        CHECK(TestNotifyIcon(NIM_SETFOCUS, &state->nid));
+        failModifyOnce = true;
+        SendMessageW(owner, WM_DISPLAYCHANGE, 0, 0);
+        CHECK(state->iconAdded && !state->useGuid);
+        registeredIcon = false;
+        SendMessageW(owner, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);
+        CHECK(state->iconAdded && !state->useGuid);
+        CHECK(guidAttempts.load() == guidBefore);
+        failVersion = true;
+        registeredIcon = false;
+        SendMessageW(owner, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);
+        CHECK(state->iconAdded && !state->version4);
+        failVersion = false;
+    }
+    int deleted = shellDeletes.load();
+    WhTool_ModUninit();
+    CHECK(shellDeletes.load() == deleted + 1 && !registeredIcon.load());
+    rejectGuid = false;
+    CHECK(WhTool_ModInit());
+    CHECK(registeredGuid); // A fresh process first tries the stable GUID again.
+    WhTool_ModUninit();
+    std::puts("Checked rejected-GUID fallback, stable HWND/uID updates, balloon/focus/delete, duplicate recovery, shell restart, and version negotiation failure.");
+}
+
+void TestIconRendering() {
+    for (int size : {16, 20, 24, 32, 48, 64}) for (bool light : {false, true}) {
+        for (BYTE foreground : {BYTE{255}, BYTE{24}}) {
+            BYTE background = foreground == 255 ? 0 : 255;
+            HICON icon = MakeIcon(size, light, RGB(foreground, foreground, foreground));
+            CHECK(icon);
+            ICONINFO ii{};
+            CHECK(GetIconInfo(icon, &ii));
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = size; bi.bmiHeader.biHeight = -size;
+            bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+            std::vector<DWORD> source(size * size);
+            HDC dc = CreateCompatibleDC(nullptr);
+            CHECK(GetDIBits(dc, ii.hbmColor, 0, size, source.data(), &bi, DIB_RGB_COLORS) == size);
+            DWORD* pixels = nullptr;
+            HBITMAP target = CreateDIBSection(dc, &bi, DIB_RGB_COLORS,
+                reinterpret_cast<void**>(&pixels), nullptr, 0);
+            CHECK(target && pixels);
+            HGDIOBJ old = SelectObject(dc, target);
+            std::fill(pixels, pixels + size * size, 0xff000000 | (background * 0x010101u));
+            CHECK(DrawIconEx(dc, 0, 0, icon, size, size, 0, nullptr, DI_NORMAL));
+            GdiFlush();
+            int edges = 0;
+            bool correct = true;
+            for (int i = 0; i < size * size; ++i) {
+                int alpha = source[i] >> 24;
+                if (alpha == 0 || alpha == 255) continue;
+                ++edges;
+                int expected = (foreground * alpha + background * (255 - alpha)) / 255;
+                for (int shift : {0, 8, 16})
+                    correct &= std::abs(int((pixels[i] >> shift) & 255) - expected) <= 1;
+            }
+            CHECK(edges > 0 && correct);
+            SelectObject(dc, old); DeleteObject(target); DeleteDC(dc);
+            DeleteObject(ii.hbmColor); DeleteObject(ii.hbmMask); DestroyIcon(icon);
+        }
+    }
+    std::puts("Checked native alpha blending for both shapes, two foreground/background pairs and six sizes.");
+}
+
+void TestClickAndExternalSync() {
+    fakePersonalization = true;
+    for (DWORD system : {0u, 1u}) for (DWORD apps : {0u, 1u}) {
+        fake = {}; fake.values[0] = apps; fake.values[1] = system;
+        CHECK(WhTool_ModInit());
+        HWND owner = g_ownerWindow.load();
+        CHECK(owner);
+        SendMessageW(owner, kTrayMessage, 0, MAKELPARAM(NIN_SELECT, 1));
+        CHECK(fake.values[0] == 1 - apps && fake.values[1] == system && fake.writes == 1);
+        // The version-4 shell can also emit mouse messages: never toggle twice.
+        SendMessageW(owner, kTrayMessage, 0, MAKELPARAM(WM_LBUTTONUP, 1));
+        CHECK(fake.writes == 1 && fake.systemWrites == 0);
+        SendMessageW(owner, kTrayMessage, 0, MAKELPARAM(NIN_KEYSELECT, 1));
+        CHECK(fake.values[0] == apps && fake.writes == 2 && fake.values[1] == system);
+        // Clock/resume/settings events cannot write now scheduling is removed.
+        SendMessageW(owner, WM_TIMECHANGE, 0, 0);
+        SendMessageW(owner, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+        WhTool_ModSettingsChanged();
+        CHECK(fake.writes == 2);
+        fake.values[0] = 1 - apps;
+        SendMessageW(owner, kSyncMessage, 0, 0);
+        CHECK(wcsstr(lastTrayTooltip, apps ? L"Apps: Dark" : L"Apps: Light"));
+        CHECK(fake.writes == 2 && fake.values[1] == system);
+        WhTool_ModUninit();
+    }
+    fake = {}; failVersion = true;
+    CHECK(WhTool_ModInit());
+    SendMessageW(g_ownerWindow.load(), kTrayMessage, 1, WM_LBUTTONUP);
+    CHECK(fake.values[0] == 0 && fake.writes == 1 && fake.systemWrites == 0);
+    WhTool_ModUninit();
+    failVersion = false;
+    fakePersonalization = false;
+    std::puts("Checked one toggle per click, keyboard/legacy activation, external synchronization, Windows preservation, and no time/resume/settings writes.");
+}
+
+void TestRegistryNotifications() {
+    wchar_t path[128];
+    swprintf_s(path, L"Software\\AppThemeTogglerTrayTest.%lu", GetCurrentProcessId());
+    HKEY root = nullptr, themes = nullptr, personalize = nullptr, unrelated = nullptr;
+    CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, nullptr, REG_OPTION_VOLATILE,
+                         KEY_ALL_ACCESS, nullptr, &root, nullptr) == ERROR_SUCCESS);
+    if (!root) return;
+    CHECK(RegCreateKeyExW(root, L"Themes", 0, nullptr, REG_OPTION_VOLATILE,
+                         KEY_ALL_ACCESS, nullptr, &themes, nullptr) == ERROR_SUCCESS);
+    CHECK(RegCreateKeyExW(root, L"Unrelated", 0, nullptr, REG_OPTION_VOLATILE,
+                         KEY_ALL_ACCESS, nullptr, &unrelated, nullptr) == ERROR_SUCCESS);
+    State state;
+    state.watchKey = themes;
+    state.registryEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    CHECK(ArmWatch(state));
+    DWORD value = 1;
+    CHECK(RegSetValueExW(unrelated, L"UnrelatedWrite", 0, REG_DWORD,
+                         reinterpret_cast<BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS);
+    CHECK(WaitForSingleObject(state.registryEvent, 50) == WAIT_TIMEOUT);
+    CHECK(RegCreateKeyExW(themes, L"Personalize", 0, nullptr, REG_OPTION_VOLATILE,
+                         KEY_ALL_ACCESS, nullptr, &personalize, nullptr) == ERROR_SUCCESS);
+    CHECK(WaitForSingleObject(state.registryEvent, 1000) == WAIT_OBJECT_0);
+    state.watching = false; CHECK(ArmWatch(state));
+    CHECK(RegSetValueExW(personalize, kApps, 0, REG_DWORD,
+                         reinterpret_cast<BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS);
+    CHECK(WaitForSingleObject(state.registryEvent, 1000) == WAIT_OBJECT_0);
+    RegCloseKey(personalize); personalize = nullptr;
+    state.watching = false; CHECK(ArmWatch(state));
+    CHECK(RegDeleteTreeW(themes, L"Personalize") == ERROR_SUCCESS);
+    CHECK(WaitForSingleObject(state.registryEvent, 1000) == WAIT_OBJECT_0);
+    state.watching = false; CHECK(ArmWatch(state));
+    CHECK(RegCreateKeyExW(themes, L"Personalize", 0, nullptr, REG_OPTION_VOLATILE,
+                         KEY_ALL_ACCESS, nullptr, &personalize, nullptr) == ERROR_SUCCESS);
+    CHECK(WaitForSingleObject(state.registryEvent, 1000) == WAIT_OBJECT_0);
+    RegCloseKey(personalize); RegCloseKey(unrelated); RegCloseKey(themes);
+    CloseHandle(state.registryEvent); RegCloseKey(root);
+    CHECK(RegDeleteTreeW(HKEY_CURRENT_USER, path) == ERROR_SUCCESS);
+    std::puts("Checked native narrow registry notifications, unrelated writes ignored, and Personalize deletion/recreation in a disposable volatile fixture.");
 }
 
 LRESULT CALLBACK HungWindowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
@@ -452,17 +619,16 @@ void TestNotificationTimeout() {
     CHECK(find.window != nullptr);
     if (find.window) {
         g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        State s;
-        Broadcast timed{&s, GetTickCount64()};
+        Broadcast timed{GetTickCount64()};
         CHECK(NotifyWindow(find.window, reinterpret_cast<LPARAM>(&timed)));
         CHECK(timed.failed == 1 && timed.sent == 0);
         CHECK(GetTickCount64() - timed.start < 700); // recipient sleeps 750 ms
         SetEvent(g_stop);
-        Broadcast canceled{&s, GetTickCount64()};
+        Broadcast canceled{GetTickCount64()};
         CHECK(!NotifyWindow(find.window, reinterpret_cast<LPARAM>(&canceled)));
         CHECK(canceled.interrupted && !canceled.sent && !canceled.failed);
         ResetEvent(g_stop);
-        Broadcast expired{&s, GetTickCount64() - 3000};
+        Broadcast expired{GetTickCount64() - 3000};
         CHECK(!NotifyWindow(find.window, reinterpret_cast<LPARAM>(&expired)));
         CHECK(expired.interrupted && !expired.sent && !expired.failed);
         CloseHandle(g_stop); g_stop = nullptr;
@@ -482,10 +648,13 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     std::puts("Starting isolated theme tray tests.");
     TestWrites();
-    TestSchedule();
     TestIcons();
+    TestIconRendering();
     TestTrayAppMode();
     TestLifecycle();
+    TestTrayFallback();
+    TestClickAndExternalSync();
+    TestRegistryNotifications();
     TestNotificationTimeout();
     CHECK(trayIdentityErrors == 0);
     std::printf("%d assertions, %d failures. No real theme writes or Explorer restarts.\n", assertions, failures);

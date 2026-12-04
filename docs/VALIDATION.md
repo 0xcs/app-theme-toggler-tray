@@ -1,5 +1,76 @@
 # Local validation record
 
+## Current release: 0.3.0 (2026-12-04)
+
+Source SHA-256 (UTF-8, LF): `FD4DA571C2FF75AC39B5D68933B04EC6CEBE77CB5FE23734CE4CDC634DCF86B3`.
+
+Scheduling was removed completely. This release changes app mode only on explicit
+click/keyboard activation or Light/Dark menu actions. It also fixes straight-alpha
+icon input, narrows the registry watch to Themes, adds GUID-registration fallback,
+restores the canonical launcher, removes production test seams and uses only
+Windhawk's own logging switch.
+
+### Automated and native checks
+
+- **Windhawk 1.7.3:** x86 and x64 production DLLs compiled with warnings as errors;
+  **1,460 assertions passed per architecture, zero failures**. Used the preserved
+  official 1.7.3 compiler and engine, without downgrading the live installation.
+- **Windhawk 2.0.0-beta.1:** x64 production DLL and the same 1,460-assertion suite
+  passed with warnings as errors. The official installed CLI separately compiled
+  both x86 and x64 while installing the source with `--strict`.
+- Canonical launcher matched the current upstream `explorer-folder-hover-menu`
+  launcher exactly, ignoring trailing newlines only.
+- Catalog source contains no schedule settings/timer, custom logging setting,
+  `RegistryIo` injection struct or `THEME_TRAY_TEST` preprocessor guards.
+
+| Area | Evidence |
+|---|---|
+| App-only writes | All four app/Windows mode combinations, toggle and explicit targets, missing/type/size/range errors, denied write, failed readback and competing edits. Any Windows-mode write fails the harness. |
+| Input and synchronization | One write per version-4 click; follow-up mouse-up ignored; keyboard and legacy activation; external preference updates change the icon without another write. Clock, resume and settings callbacks perform no writes. |
+| Icon rendering | Native `CreateIconIndirect` + `DrawIconEx` checks for both shapes, light/dark foreground/background pairs, and 16/20/24/32/48/64 px. Partial-alpha edge brightness is checked numerically. Another 240 generated icons check dimensions/depth and steady-state GDI cleanup. |
+| Tray identity | Rejected GUID simulated; HWND/uID retained through modification, error balloon, focus, version negotiation, duplicate recovery, simulated shell recreation and deletion. New worker tries the stable GUID first. |
+| Registry events | Native asynchronous notification in a disposable volatile test key: unrelated sibling writes ignored; value changes and Personalize deletion/recreation detected. The real Windows personalization key is never written by tests. |
+| Lifecycle | Four event-allocation failure points; both inherited-token branches; filter failure cleanup; repeated start/settings/stop; hidden top-level owner; ready handshake; kernel handle stability. |
+| Notifications | Native hidden test receiver timeout, stop cancellation and exhausted total budget. No test desktop broadcast. |
+
+The shell and token results are mocked where failure injection is needed. Native
+message-filter tests run outside the restricted execution sandbox; this does
+not constitute a separate standard-user account test. Test adapters live outside
+the catalog source. The generated test include is rebuilt from production source
+on every test build; full DLL builds also compile the canonical launcher.
+
+Local logs: `build/pr8313-review/stable-full.log` and `beta-full.log`.
+The preceding sandbox attempt could not exercise an allowed Windows message
+filter and failed three assertions; the complete native runs above passed.
+
+### Installed-host and screenshot checks
+
+- Backed up all Windhawk data using the official beta CLI and captured mod/source
+  snapshots before the update. Installed local 0.3.0 with the official CLI.
+- User confirmed Light → Dark → Light: one app-mode switch per click, icon and
+  taskbars readable across their monitors. Final registry readback: apps Light
+  (`1`), Windows Dark (`0`). No Explorer restart was requested or performed.
+- Captured the real sun icon in the notification area with the eight unrelated
+  Windhawk mods temporarily disabled. The 223×48 screenshot contains only the
+  tray region. All eight mods were re-enabled immediately; their complete mod
+  registry trees matched the backup exactly afterward. All nine mods are enabled.
+- Installed implementation matched the tested source after newline normalization;
+  the final README screenshot caption is documentation only.
+
+### Remaining limits
+
+The full physical mixed-DPI/hot-plug/logoff/sleep matrix, another Windows account,
+actual shell restart recovery and installed/portable host-path changes remain
+manual validation items. Mocked GUID rejection and simulated TaskbarCreated are
+not those end-to-end scenarios. Physical ARM64 testing is outstanding.
+The screenshot alone does not establish switching on an otherwise stock system.
+Upstream #5893 has not been reproduced or claimed fixed. See [TEST-PLAN.md](TEST-PLAN.md).
+
+## Historical validation (0.2.2 and earlier)
+
+The following records describe older versions, including the since-removed
+scheduler and bootstrap checks. They are retained as development history.
+
 Date: **2026-12-03** (user's America/Los_Angeles date).
 
 ## Compilation

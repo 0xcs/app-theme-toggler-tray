@@ -69,7 +69,7 @@ needed; do not change ACLs or corrupt the daily-use personalization key.
 5. Repeat from Dark and repeat the sequence at least five times. Preserve any
    failure instead of toggling repeatedly until it happens to look correct.
 6. Repeat a comparable Light/Dark sequence using Windows Settings as the control.
-7. Disable upstream, enable this fork with diagnostic logging, and repeat on the
+7. Disable upstream, enable this fork with Windhawk's mod logging, and repeat on the
    **same** account/build/topology without restarting Explorer between toggles.
 
 Evidence for each run: timestamp, source hash, initial state, trigger, requested
@@ -121,14 +121,14 @@ secondary-taskbar behavior is demonstrated.
 | External synchronization | Use Windows Settings and a second process to change each value separately; test mixed modes | Icon/tooltip follow actual values; observer does not rewrite them or broadcast endlessly |
 | Key replacement | In an isolated test account remove/recreate Personalize, then restore valid values | Gray unavailable state while invalid; recovery from ancestor notification; no busy loop |
 | Write errors | Use fault-injection harness; optionally test read-only settings in disposable account | App write/readback failures reported; no Windows-mode write, rollback, or false success |
-| Contrast | Enable a Windows contrast theme; try manual and scheduled changes | No theme writes until contrast is disabled; icon remains legible |
+| Contrast | Enable a Windows contrast theme; try manual changes | No theme writes until contrast is disabled; icon remains legible |
 | DPI | Move primary display, change scaling, open overflow | Sun/moon remain recognizable, transparent, appropriately sized; no duplicate icon |
 | Tray preference | Promote the named sun/moon from overflow, toggle app mode, disable/re-enable the mod, then log off/on | Visibility preference persists with the stable GUID at the same host path; no collision with Windhawk's own icon |
 | Shell recovery | Separately test a natural shell restart, or explicitly restart Explorer once for this recovery test | Icon returns once, callback version restored, click still works; theme switching itself never restarts Explorer |
 | Startup race | Enable before shell ready; enable/disable immediately and repeatedly | Readiness failures logged; at most five retry timers per cycle; no orphan process/icon |
 | Unload | Disable during a registry event, notification, pending retry, and with the context menu open | Menu canceled; workers joined; no callbacks into unloaded code, stuck process, residual icon, or increasing handle/GDI counts |
 | Hung receiver | Controlled test receiver delays its window procedure | Tray remains responsive; recipient bounded; total deadline/cancellation logged; no multi-window timeout multiplication |
-| Idle | Schedule off; normal desktop quiet for 10 minutes, then schedule on between boundaries | No periodic timer wakeups or recurring writes; no sustained CPU use attributable to the mod; record measured CPU/RSS/handles rather than assuming zero |
+| Idle | Normal desktop quiet for 10 minutes, followed by unrelated taskbar/app activity | No periodic timer wakeups or recurring writes; no sustained CPU use attributable to the mod; record measured CPU/RSS/handles rather than assuming zero |
 | Processes | Inspect loaded modules/target configuration | Mod only in allowed Windhawk launcher/tool processes; no mod DLL in Explorer or games; no UAC prompt or elevation request |
 | Exit | Close Windhawk/log off with mod active | Owned resources cleaned; no post-exit activity; last selected theme remains |
 
@@ -136,22 +136,19 @@ An Explorer restart in the recovery test is a test stimulus only. It must never
 be needed to make a theme toggle take effect, and was not performed during this
 development session.
 
-## Optional schedule checks
+## No automatic changes (0.3.0)
 
-1. Confirm `schedule_enabled=false` after installation and no mode change on
-   startup or any time boundary with that default.
-2. Enable with near-future, distinct local times. Check immediate reconciliation,
-   one application at each boundary, and an overnight light interval.
-3. Test invalid strings, equal times, `00:00`, and `23:59`. Invalid settings disable
-   scheduling and log the cause; they do not start a fast retry loop.
-4. Make a manual/external change between boundaries. It persists until the next
-   boundary unless settings are reloaded or a documented resume/time change
-   reconciliation occurs.
-5. Sleep across one or several boundaries. No forced wake; on resume apply the
-   current scheduled mode once, not a backlog of missed transitions.
-6. In a VM, test forward/backward clock changes, time-zone changes, spring DST
-   gaps, repeated fall hours, year rollover, and leap day. Confirm the policy
-   stated in the README. Disabling the schedule cancels its timer.
+Confirm that startup, settings reload, clock changes, time-zone changes and
+sleep/resume do not change app mode. Old `schedule_enabled`, `light_at`, `dark_at`
+and `diagnostic_logging` values from previous local versions must have no effect.
+Only user clicks and explicit Light/Dark menu actions may write app mode.
+
+## Tray identity fallback
+
+Exercise GUID registration failure in the isolated harness. Verify subsequent
+updates, error balloons, focus, version negotiation, recovery and deletion use
+HWND/uID consistently. Also test actual installed/portable path changes in a VM;
+the fault-injected result alone does not prove all shell cache behaviors.
 
 ## Gate for claiming #5893 fixed
 

@@ -11,11 +11,12 @@ Reviewed source commit: `4859d479f73c86feed28cd9e3b9f50d98c8b5a8b`.
 Reviewed file blob: `9e532b22cde705e15e710fe2f777c3db618a8051`.
 
 The dedicated-tool bootstrap originated in the official Windhawk tool-mod guide
-and was already included in the upstream mod. It is retained here with added
-session-query and hook-installation error checks. Original context and author
+and was already included in the upstream mod. Version 0.3.0 restores the
+unmodified canonical launcher as requested by the submission review. Original context and author
 links remain in the source. Local modifications dated 2026-12-03 replace the
 tray/registry worker, add icons, event synchronization, checked lifecycle,
-optional scheduling, tests, and documentation. Version 0.2.0 restricts switching
+tests, and documentation. Scheduling introduced in earlier local builds was
+removed in version 0.3.0. Version 0.2.0 restricts switching
 to the default app mode, preserving the separately selected Windows mode.
 
 The reviewed mod has no separate license declaration. The upstream repository's
