@@ -1,12 +1,16 @@
 # Windhawk submission
 
+Submitted: [PR #8313](https://github.com/ramensoftware/windhawk-mods/pull/8313).
+Status at submission: open, awaiting checks and maintainer review. Submission
+does not mean acceptance into the catalog.
+
 Target: `ramensoftware/windhawk-mods`, base branch `main`.
 Proposed title: **Add App Theme Toggler Tray: switch apps while preserving Windows mode**.
 Submit exactly one added file: `mods/app-theme-toggler-tray.wh.cpp`.
 The PR author must be `0xcs`, matching the source's `@github` metadata.
 Catalog acceptance is subject to maintainer review.
 
-## Prepared pull request body
+## Submitted pull request body
 
 App Theme Toggler Tray changes only **Choose your default app mode**. For example,
 Windows Dark + apps Light becomes Windows Dark + apps Dark after one click.

@@ -34,6 +34,9 @@ outstanding.
 
 ## Install from source
 
+Catalog submission: [Windhawk PR #8313](https://github.com/ramensoftware/windhawk-mods/pull/8313).
+It is awaiting maintainer review; use the source installation below for now.
+
 1. Use Windows 11 x64 and Windhawk 1.7.3 or a compatible later version. This local
    build supports both its 32-bit tool host and x64 hosts. Windows 11 being
    64-bit does not mean that Windhawk 1.7.3's host is 64-bit. ARM64 is not declared supported.
